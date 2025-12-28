@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Парсер Яндекс.Карт - Асинхронный</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, sans-serif; background: #f0f2f5; padding: 20px; }
+        .container { max-width: 1000px; margin: 0 auto; }
+        .card { background: white; border-radius: 12px; padding: 25px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; }
+        input, select { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 6px; }
+        .btn { background: #007bff; color: white; padding: 12px; border: none; border-radius: 6px; width: 100%; cursor: pointer; font-size: 16px; }
+        .btn:disabled { background: #ccc; }
+        .logs { background: #1e1e1e; color: #00ff00; padding: 15px; border-radius: 6px; height: 250px; overflow-y: auto; font-family: monospace; font-size: 13px; margin-top: 10px; }
+        .result-item { border-bottom: 1px solid #eee; padding: 15px 0; }
+        .result-item:last-child { border-bottom: none; }
+        .status-badge { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: bold; margin-bottom: 10px; }
+        .status-running { background: #e3f2fd; color: #1976d2; }
+        .status-completed { background: #e8f5e9; color: #2e7d32; }
+        .progress-bar { height: 8px; background: #eee; border-radius: 4px; overflow: hidden; margin: 10px 0; }
+        .progress-fill { height: 100%; background: #007bff; width: 0%; transition: width 0.3s; }
+        .download-btn { background: #28a745; color: white; padding: 10px 20px; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; margin-bottom: 15px; display: none; }
+        .download-btn:hover { background: #218838; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="card">
+            <h2>🗺️ Парсер Яндекс.Карт (Асинхронный)</h2>
+            <p style="color: #666; margin-bottom: 20px;">🚀 <b>Режим обхода лимитов:</b> Автоматический поиск по районам для сбора 500-5000+ организаций.</p>
+            <form id="parseForm">
+                <div class="form-group">
+                    <label>Город:</label>
+                    <input type="text" id="city" placeholder="Например: Москва" required>
+                </div>
+                <div class="form-group">
+                    <label>Тип организации:</label>
+                    <input type="text" id="org_type" placeholder="Например: Кафе" required>
+                </div>
+                <div class="form-group">
+                    <label>Количество:</label>
+                    <input type="number" id="many" value="10" min="1" max="5000">
+                </div>
+                <button type="submit" class="btn" id="submitBtn">Начать сбор данных</button>
+            </form>
+        </div>
+
+        <div id="activeTask" style="display: none;">
+            <div class="card">
+                <div id="statusBadge" class="status-badge status-running">Выполняется...</div>
+                <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
+                <p id="progressText">Собрано: 0 / 0</p>
+                <div class="logs" id="logs"></div>
+            </div>
+            <div class="card">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                    <h3>📊 Результаты (<span id="resultCount">0</span>)</h3>
+                    <button id="downloadBtn" class="download-btn" onclick="downloadData()">📥 Скачать Excel</button>
+                </div>
+                <div id="results"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentTaskId = null;
+        let pollInterval = null;
+
+        document.getElementById('parseForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const data = {
+                city: document.getElementById('city').value,
+                org_type: document.getElementById('org_type').value,
+                many: document.getElementById('many').value
+            };
+
+            document.getElementById('submitBtn').disabled = true;
+            document.getElementById('activeTask').style.display = 'block';
+            document.getElementById('results').innerHTML = '';
+            document.getElementById('logs').innerHTML = 'Запуск задачи...';
+
+            const response = await fetch('/parse', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data)
+            });
+            const resData = await response.json();
+            currentTaskId = resData.task_id;
+            
+            pollInterval = setInterval(pollStatus, 2000);
+        });
+
+        async function pollStatus() {
+            if (!currentTaskId) return;
+            const response = await fetch(`/status/${currentTaskId}`);
+            const data = await response.json();
+
+            // Обновление логов
+            document.getElementById('logs').innerHTML = data.logs.join('<br>');
+            document.getElementById('logs').scrollTop = document.getElementById('logs').scrollHeight;
+
+            // Обновление прогресса
+            const count = data.results.length;
+            const requested = data.requested;
+            document.getElementById('progressText').innerText = `Собрано: ${count} / ${requested}`;
+            document.getElementById('resultCount').innerText = count;
+            document.getElementById('progressFill').style.width = `${(count / requested) * 100}%`;
+
+            // Обновление результатов
+            updateResults(data.results);
+
+            if (data.results.length > 0) {
+                document.getElementById('downloadBtn').style.display = 'block';
+            }
+
+            if (data.status === 'completed' || data.status === 'error') {
+                clearInterval(pollInterval);
+                document.getElementById('submitBtn').disabled = false;
+                document.getElementById('statusBadge').innerText = data.status === 'completed' ? 'Завершено' : 'Ошибка';
+                document.getElementById('statusBadge').className = `status-badge status-${data.status}`;
+            }
+        }
+
+        function downloadData() {
+            if (currentTaskId) {
+                window.location.href = `/download/${currentTaskId}`;
+            }
+        }
+
+        function updateResults(results) {
+            const container = document.getElementById('results');
+            if (results.length === 0) return;
+            
+            container.innerHTML = results.map(org => `
+                <div class="result-item">
+                    <h4>${org.id}. ${org.name}</h4>
+                    <p>📍 ${org.address}</p>
+                    <p>📞 ${org.phone}</p>
+                    <p>🌐 <a href="${org.url}" target="_blank">Карта</a> | ${org.site !== 'N/A' ? `<a href="${org.site}" target="_blank">Сайт</a>` : 'Нет сайта'}</p>
+                </div>
+            `).join('');
+        }
+    </script>
+</body>
+</html>
